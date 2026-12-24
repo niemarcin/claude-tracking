@@ -19,6 +19,8 @@ const PARAMETERS = [
 ];
 const HOUR = 3600e3;
 const DAY = 24 * HOUR;
+const HISTORY = 30 * DAY;
+const MAX_ROWS = 500;
 const MIN_RANGE = 2 * HOUR; // największe przybliżenie
 const MAX_GAP = 3 * HOUR; // dłuższa przerwa przerywa linię, a starszy pomiar nie jest bieżący
 const MAX_SELECTED = 8; // tyle rozróżnialnych kolorów ma paleta w style.css
@@ -70,13 +72,19 @@ function numberAxis(parameter, values) {
 // Wspólny zakres czasu wszystkich wykresów, dzięki czemu przybliżenie jednego przybliża wszystkie.
 const view = {
   min: 0, max: 0, start: 0, end: 0, listeners: new Set(), frame: 0,
-  reset(now = this.max) {
-    this.min = now - DAY;
+  init(now) {
+    this.min = now - HISTORY;
     this.max = now;
-    this.set(this.min, now);
+    this.last(DAY);
+  },
+  last(range) {
+    this.set(this.max - range, this.max);
+  },
+  isLast(range) {
+    return Math.abs(this.end - this.start - range) < 1 && this.max - this.end < 1;
   },
   set(start, end) {
-    const range = Math.max(MIN_RANGE, Math.min(DAY, end - start));
+    const range = Math.max(MIN_RANGE, Math.min(HISTORY, end - start));
     this.start = Math.max(this.min, Math.min(this.max - range, start));
     this.end = this.start + range;
     cancelAnimationFrame(this.frame);
@@ -84,21 +92,28 @@ const view = {
   },
   // factor < 1 przybliża; czas center zostaje w tym samym miejscu ekranu
   zoom(factor, center = (this.start + this.end) / 2) {
-    const range = Math.max(MIN_RANGE, Math.min(DAY, (this.end - this.start) * factor));
+    const range = Math.max(MIN_RANGE, Math.min(HISTORY, (this.end - this.start) * factor));
     const start = center - ((center - this.start) / (this.end - this.start)) * range;
     this.set(start, start + range);
   },
-  get zoomed() { return this.end - this.start < DAY - 1; },
+  get zoomed() { return this.end - this.start < HISTORY - 1; },
 };
 
+// Zwraca podziałkę osi czasu: godziny, a o północy datę.
 function timeTicks(width) {
-  const minutes = [15, 30, 60, 120, 180, 360, 720]
-    .find((m) => (view.end - view.start) / (m * 60e3) <= width / 56) ?? 720;
-  const tick = new Date(view.start);
-  tick.setHours(0, 0, 0, 0);
+  const minutes = [15, 30, 60, 120, 180, 360, 720, 1440, 2 * 1440, 5 * 1440]
+    .find((m) => (view.end - view.start) / (m * 60e3) <= width / 56) ?? 10 * 1440;
+  const days = Math.max(1, minutes / 1440);
+  const day = new Date(view.start);
+  day.setHours(0, 0, 0, 0);
   const ticks = [];
-  for (; tick <= view.end; tick.setMinutes(tick.getMinutes() + minutes)) {
-    if (tick >= view.start) ticks.push(+tick);
+  for (; day <= view.end; day.setDate(day.getDate() + 1)) {
+    if (Math.round((day - day.getTimezoneOffset() * 60e3) / DAY) % days) continue;
+    for (let minute = 0; minute < 1440; minute += minutes) {
+      const time = new Date(day).setMinutes(minute);
+      if (time < view.start || time > view.end) continue;
+      ticks.push({ time, name: minute ? clock(time) : format(time, { day: "numeric", month: "short" }) });
+    }
   }
   return ticks;
 }
@@ -123,8 +138,8 @@ function createChart(box, series, title, makeAxis) {
   tip.hidden = true;
   box.tabIndex = 0;
   box.setAttribute("role", "img");
-  box.setAttribute("aria-label", `${title}, ostatnie 24 godziny: ${series.map((s) => s.name).join("; ")}. `
-    + "Strzałki przełączają pomiary, plus i minus zmieniają przybliżenie, zero przywraca cały zakres.");
+  box.setAttribute("aria-label", `${title}: ${series.map((s) => s.name).join("; ")}. `
+    + "Strzałki przełączają pomiary, plus i minus zmieniają przybliżenie, zero przywraca ostatnie 24 godziny.");
   let selected = null; // czas wskazany kursorem
   let plot = null; // przeliczniki bieżącego rysunku
 
@@ -153,24 +168,27 @@ function createChart(box, series, title, makeAxis) {
         svg("text", { x: 0, y: y(value) + 4 }, name),
       );
     }
-    for (const time of timeTicks(right - left)) {
-      chart.append(svg("text", { x: x(time), y: bottom + 26, "text-anchor": "middle" }, clock(time)));
+    for (const { time, name } of timeTicks(right - left)) {
+      chart.append(svg("text", { x: x(time), y: bottom + 26, "text-anchor": "middle" }, name));
     }
+    const near = (r) => r.time >= view.start - MAX_GAP && r.time <= view.end + MAX_GAP;
+    const dense = (right - left) / ((view.end - view.start) / HOUR) < 8; // punkty zlałyby się w jedną smugę
     const lines = svg("g", { "clip-path": `url(#${clipId})` });
     series.forEach(({ slot, data }, index) => {
       // Indeks ma tylko kilka poziomów, więc równe linie rozsuwamy, żeby się nie zakrywały.
       const offset = axis.stepped ? (index - (series.length - 1) / 2) * 3 : 0;
       const lineY = (value) => y(value) + offset;
       const group = svg("g", { class: `slot-${slot}` });
+      const connected = (a, b) => a && b && a.value !== null && b.value !== null && b.time - a.time <= MAX_GAP;
       let path = "";
-      data.forEach((r, i) => {
+      data.filter(near).forEach((r, i, points) => {
         if (r.value === null) return;
-        const before = data[i - 1];
-        const joined = before && before.value !== null && r.time - before.time <= MAX_GAP;
+        const joined = connected(points[i - 1], r);
         if (!joined) path += `M${x(r.time)} ${lineY(r.value)}`;
         else if (axis.stepped) path += `H${x(r.time)}V${lineY(r.value)}`;
         else path += `L${x(r.time)} ${lineY(r.value)}`;
-        if (inView(r)) group.append(svg("circle", { class: "dot", cx: x(r.time), cy: lineY(r.value), r: 3.5 }));
+        const alone = !joined && !connected(r, points[i + 1]);
+        if (inView(r) && (alone || !dense)) group.append(svg("circle", { class: "dot", cx: x(r.time), cy: lineY(r.value), r: 3.5 }));
       });
       group.prepend(svg("path", { class: "line", d: path }));
       lines.append(group);
@@ -189,11 +207,11 @@ function createChart(box, series, title, makeAxis) {
     if (tip.hidden) return;
     tip.replaceChildren(html("div", "", full(selected)));
     for (const { name, slot, data } of series) {
-      const near = data.filter((r) => r.value !== null && Math.abs(r.time - selected) <= HOUR / 2)
+      const closest = data.filter((r) => r.value !== null && Math.abs(r.time - selected) <= HOUR / 2)
         .sort((a, b) => Math.abs(a.time - selected) - Math.abs(b.time - selected))[0];
       const line = html("div");
-      line.append(html("span", `key slot-${slot}`), html("b", "", near ? plot.axis.describe(near.value) : "Brak danych"), ` ${name}`);
-      if (near) line.append(html("span", "muted", ` ${clock(near.time)}`));
+      line.append(html("span", `key slot-${slot}`), html("b", "", closest ? plot.axis.describe(closest.value) : "Brak danych"), ` ${name}`);
+      if (closest) line.append(html("span", "muted", ` ${clock(closest.time)}`));
       tip.append(line);
     }
     tip.style.left = "0";
@@ -249,7 +267,7 @@ function createChart(box, series, title, makeAxis) {
     const pixels = plot.x(view.end) - plot.x(view.start);
     const origin = plot.x(view.start);
     const range = gesture.spread
-      ? Math.max(MIN_RANGE, Math.min(DAY, gesture.range * gesture.spread / Math.max(20, Math.abs(xs[0] - xs[1]))))
+      ? Math.max(MIN_RANGE, Math.min(HISTORY, gesture.range * gesture.spread / Math.max(20, Math.abs(xs[0] - xs[1]))))
       : gesture.range;
     const anchor = gesture.start + ((gesture.middle - origin) / pixels) * gesture.range;
     const start = anchor - ((middle - origin) / pixels) * range;
@@ -284,7 +302,7 @@ function createChart(box, series, title, makeAxis) {
       "+": () => view.zoom(0.5, selected ?? undefined),
       "=": () => view.zoom(0.5, selected ?? undefined),
       "-": () => view.zoom(2, selected ?? undefined),
-      0: () => view.reset(),
+      0: () => view.last(DAY),
     };
     if (!actions[event.key]) return;
     event.preventDefault();
@@ -315,17 +333,21 @@ function renderToolbar(parent) {
   const forward = button("→", "Później", shift(1));
   const zoomIn = button("+", "Przybliż", () => view.zoom(0.5));
   const zoomOut = button("−", "Oddal", () => view.zoom(2));
-  const reset = button("24 h", "Pokaż cały zakres", () => view.reset());
+  const periods = [[DAY, "24 h", "Ostatnie 24 godziny"], [7 * DAY, "7 dni", "Ostatnie 7 dni"], [HISTORY, "30 dni", "Ostatnie 30 dni"]]
+    .map(([length, text, title]) => ({ length, node: button(text, title, () => view.last(length)) }));
   const update = () => {
     range.textContent = `${full(view.start)} – ${full(view.end)}`;
     zoomIn.disabled = view.end - view.start <= MIN_RANGE + 1;
-    zoomOut.disabled = reset.disabled = !view.zoomed;
+    zoomOut.disabled = !view.zoomed;
+    for (const { length, node } of periods) node.setAttribute("aria-pressed", view.isLast(length));
     back.disabled = view.start <= view.min + 1;
     forward.disabled = view.end >= view.max - 1;
   };
-  bar.append(range, back, forward, zoomOut, zoomIn, reset);
+  const group = html("div", "periods");
+  group.append(...periods.map(({ node }) => node));
+  bar.append(range, back, forward, zoomOut, zoomIn, group);
   parent.append(bar, html("p", "muted hint",
-    "Rozsuń wykres dwoma palcami, kliknij go dwukrotnie albo użyj Ctrl + kółko, żeby przybliżyć. Potem przeciągaj na boki."));
+    "Przeciągaj wykres na boki. Żeby przybliżyć, rozsuń go dwoma palcami, kliknij dwukrotnie albo użyj Ctrl + kółko."));
   view.listeners.add(update);
   update();
 }
@@ -355,7 +377,7 @@ function renderChart(parent, title, lockers, now, { pick, makeAxis, note }) {
       html("span", `key slot-${locker.slot}`), `${locker.name} `,
       html("b", "", value === null ? "Brak aktualnych danych" : describe(value)),
     );
-    const extra = value === null ? null : note?.(reading);
+    const extra = value === null ? null : note?.(locker);
     if (extra) item.append(html("span", "muted", ` ${extra}`));
     legend.append(item);
   }
@@ -377,14 +399,17 @@ function renderLocker(parent, locker, now) {
   parent.append(item);
 }
 
-function renderTable(parent, lockers) {
+function buildTable(lockers) {
+  const rows = lockers
+    .flatMap((locker) => locker.readings.map((r) => ({ ...r, name: locker.name })))
+    .filter((r) => r.time >= view.start && r.time <= view.end)
+    .sort((a, b) => b.time - a.time);
   const table = html("table");
   const head = table.createTHead().insertRow();
   head.append(html("th", "", "Czas"), html("th", "", "Paczkomat"), html("th", "", "Indeks"));
   for (const { name, unit } of PARAMETERS) head.append(html("th", "", `${name} [${unit}]`));
   const body = table.createTBody();
-  const rows = lockers.flatMap((locker) => locker.readings.map((r) => ({ ...r, name: locker.name })));
-  for (const r of rows.sort((a, b) => b.time - a.time)) {
+  for (const r of rows.slice(0, MAX_ROWS)) {
     const row = body.insertRow();
     row.append(html("td", "", full(r.time)), html("td", "", r.name), html("td", "", label(r.level)));
     for (const { key } of PARAMETERS) {
@@ -393,10 +418,27 @@ function renderTable(parent, lockers) {
     }
   }
   const scroll = html("div", "scroll");
+  if (rows.length > MAX_ROWS) {
+    scroll.append(html("p", "muted", `Pokazano ${MAX_ROWS} najnowszych z ${rows.length} pomiarów. Zawęź zakres, żeby zobaczyć pozostałe.`));
+  }
   scroll.append(table);
+  return scroll;
+}
+
+function renderTable(parent, lockers) {
   const details = html("details", "card");
-  details.append(html("summary", "", "Pokaż odczyty w tabeli"), scroll);
+  const summary = html("summary", "", "Pokaż w tabeli pomiary z wybranego zakresu");
+  details.append(summary);
   parent.append(details);
+  const update = () => {
+    if (details.open) details.replaceChildren(summary, buildTable(lockers));
+  };
+  details.addEventListener("toggle", update);
+  let timer = 0;
+  view.listeners.add(() => {
+    clearTimeout(timer);
+    timer = setTimeout(update, 300); // tabela czeka na koniec przesuwania wykresu
+  });
 }
 
 function render(lockers, now, anyAvailable) {
@@ -422,8 +464,8 @@ function render(lockers, now, anyAvailable) {
     renderChart(content, parameter.name, lockers, now, {
       pick: (r) => r.values?.[parameter.key] ?? null,
       makeAxis: (values) => numberAxis(parameter, values),
-      note: (r) => {
-        const norm = r.norms?.[parameter.key];
+      note: (locker) => {
+        const norm = locker.norms?.[parameter.key];
         return norm && `${norm.percent}% normy WHO (${withUnit(norm.limit, parameter)})`;
       },
     });
@@ -432,20 +474,20 @@ function render(lockers, now, anyAvailable) {
 }
 
 // Indeks w tablicy to kolor paczkomatu. Odznaczenie jednego nie zmienia kolorów pozostałych.
-function loadSlots(ids) {
+function loadSlots(ids, defaults) {
   let saved = [];
   try {
     saved = JSON.parse(localStorage.getItem(STORAGE_KEY)) ?? [];
   } catch { /* brak dostępu do pamięci lub uszkodzony zapis: użyj domyślnego wyboru */ }
   const slots = Array.from({ length: MAX_SELECTED }, (_, i) => (ids.includes(saved[i]) ? saved[i] : null));
-  return slots.some(Boolean) ? slots : slots.map((_, i) => ids[i] ?? null);
+  return slots.some(Boolean) ? slots : slots.map((_, i) => defaults[i] ?? null);
 }
 
 function setupPicker(lockers, slots, onChange) {
   const picker = document.getElementById("picker");
   const summary = html("summary");
   const list = html("div", "options");
-  const unavailable = new Set(lockers.filter((locker) => !locker.available).map((locker) => locker.id));
+  const empty = new Set(lockers.filter((locker) => !locker.readings.length).map((locker) => locker.id));
   const inputs = lockers.map((locker) => {
     const option = html("label");
     const input = html("input");
@@ -455,7 +497,7 @@ function setupPicker(lockers, slots, onChange) {
     text.append(html("span", "muted", ` ${locker.id}`));
     if (!locker.available) {
       text.append(html("span", "unavailable", "dane niedostępne"));
-      option.className = "disabled";
+      if (!locker.readings.length) option.className = "disabled";
     }
     option.append(input, text);
     list.append(option);
@@ -474,7 +516,7 @@ function setupPicker(lockers, slots, onChange) {
     summary.textContent = `Paczkomaty: wybrano ${count} z ${lockers.length}`;
     for (const input of inputs) {
       input.checked = slots.includes(input.value);
-      input.disabled = unavailable.has(input.value) || (!input.checked && count === MAX_SELECTED);
+      input.disabled = empty.has(input.value) || (!input.checked && count === MAX_SELECTED);
     }
   };
   if (lockers.length > MAX_SELECTED) list.append(html("p", "muted", `Możesz porównać do ${MAX_SELECTED} paczkomatów.`));
@@ -504,14 +546,15 @@ async function main() {
     const lockers = data.lockers.map((locker) => {
       const readings = locker.readings
         .map((r) => ({ ...r, time: Date.parse(r.time) }))
-        .filter((r) => r.time >= now - DAY);
-      return { ...locker, name: locker.name ?? locker.id, readings, available: readings.length > 0 };
+        .filter((r) => r.time >= now - HISTORY);
+      return { ...locker, name: locker.name ?? locker.id, readings, available: readings.length > 0 && now - readings.at(-1).time <= DAY };
     });
+    const ids = (list) => list.map((locker) => locker.id);
     const available = lockers.filter((locker) => locker.available);
-    const slots = loadSlots(available.map((locker) => locker.id));
-    view.reset(now);
+    const slots = loadSlots(ids(lockers.filter((locker) => locker.readings.length)), ids(available));
+    view.init(now);
     const update = () => render(
-      slots.flatMap((id, slot) => (id ? [{ ...available.find((locker) => locker.id === id), slot }] : [])),
+      slots.flatMap((id, slot) => (id ? [{ ...lockers.find((locker) => locker.id === id), slot }] : [])),
       now, available.length > 0,
     );
     setupPicker(lockers, slots, update);
