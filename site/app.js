@@ -90,8 +90,9 @@ const view = {
     cancelAnimationFrame(this.frame);
     this.frame = requestAnimationFrame(() => this.listeners.forEach((listener) => listener()));
   },
-  // factor < 1 przybliża; czas center zostaje w tym samym miejscu ekranu
-  zoom(factor, center = (this.start + this.end) / 2) {
+  // factor < 1 przybliża; czas center zostaje w tym samym miejscu ekranu.
+  // Domyślnie to środek, a gdy widać najnowsze pomiary, prawa krawędź, żeby nie zniknęły z wykresu.
+  zoom(factor, center = this.max - this.end < 1 ? this.end : (this.start + this.end) / 2) {
     const range = Math.max(MIN_RANGE, Math.min(HISTORY, (this.end - this.start) * factor));
     const start = center - ((center - this.start) / (this.end - this.start)) * range;
     this.set(start, start + range);
