@@ -2,6 +2,7 @@
 
 Statyczna strona z danymi z czujników paczkomatów InPost: indeks jakości powietrza, PM2.5, PM10,
 temperatura, ciśnienie i wilgotność. Pokazuje bieżący odczyt i wykresy z 24 godzin.
+Paczkomaty wybrane z listy rozwijanej (do 8) są porównywane na wspólnych wykresach.
 
 ## Dodanie paczkomatu
 
