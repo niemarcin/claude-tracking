@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-24T11:35:19+00:00",
+ "updated_at": "2026-12-24T11:40:04+00:00",
  "lockers": [
   {
    "address": "Odrzańska 4D, 72-605 Świnoujście",
@@ -7,9 +7,24 @@
     {
      "time": "2026-12-24T11:35:19+00:00",
      "level": "VERY_GOOD"
+    },
+    {
+     "time": "2026-12-24T11:40:04+00:00",
+     "level": "VERY_GOOD"
     }
    ],
    "id": "SIW01BAPP",
+   "error": null
+  },
+  {
+   "address": "Zalewowa 40, 72-605 Świnoujście",
+   "readings": [
+    {
+     "time": "2026-12-24T11:40:04+00:00",
+     "level": "VERY_GOOD"
+    }
+   ],
+   "id": "SIW10M",
    "error": null
   }
  ]
