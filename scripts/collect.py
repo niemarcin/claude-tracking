@@ -54,11 +54,12 @@ def fetch(locker_id):
 
 
 def fetch_sensors(locker_id):
-    """Zwraca pomiary z czujników; pusty słownik, gdy paczkomat ich nie ma."""
+    """Zwraca pomiar z czujników z czasem jego wykonania albo None, gdy paczkomat ich nie ma."""
     try:
         current = get_json(f"{locker_id}/air-sensors")["current"]
         return {
-            "measured": current["tillDateTime"],
+            "time": datetime.fromisoformat(current["tillDateTime"]).isoformat(timespec="seconds"),
+            "level": (current.get("index") or {}).get("level"),
             "values": {v["name"]: round(v["value"], 1) for v in current["values"]
                        if v["name"] in PARAMETERS and v["value"] is not None},
             "norms": {s["pollutant"]: {"limit": s["limit"], "percent": round(s["percent"])}
@@ -66,7 +67,7 @@ def fetch_sensors(locker_id):
         }
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            return {}
+            return None
         raise
     except (KeyError, TypeError) as error:
         raise ValueError(f"nieoczekiwany format danych z czujników: {error!r}") from error
@@ -77,20 +78,24 @@ def update(previous, ids, now, fetch=fetch, fetch_sensors=fetch_sensors):
     known = {locker["id"]: locker for locker in previous.get("lockers", [])}
     lockers = []
     for locker_id in ids:
-        locker = {"address": None, "readings": [], **known.get(locker_id, {}), "id": locker_id, "error": None}
-        readings = list(locker["readings"])
+        old = known.get(locker_id, {})
+        name, readings, message = old.get("name"), list(old.get("readings", [])), None
         try:
             point = fetch(locker_id)
-            address = point.get("address") or {}
-            locker["address"] = ", ".join(filter(None, [address.get("line1"), address.get("line2")])) or None
-            reading = {"time": now.isoformat(timespec="seconds"), "level": point.get("air_index_level")}
-            readings.append(reading)
-            # Błąd czujników nie kasuje odczytanego wcześniej indeksu.
-            reading.update(fetch_sensors(locker_id))
+            parts = [(point.get("address_details") or {}).get("city"), (point.get("address") or {}).get("line1")]
+            name = ", ".join(filter(None, parts)) or None
+            reading = fetch_sensors(locker_id)
+            if reading:
+                measured = datetime.fromisoformat(reading["time"])
+                if measured > now + timedelta(minutes=10):
+                    raise ValueError(f"czas pomiaru z przyszłości: {reading['time']}")
+                # API potrafi tygodniami zwracać ten sam pomiar, więc zapisujemy tylko nowsze.
+                if not readings or measured > datetime.fromisoformat(readings[-1]["time"]):
+                    readings.append(reading)
         except (OSError, ValueError) as error:
-            locker["error"] = str(error)
-        locker["readings"] = [r for r in readings if datetime.fromisoformat(r["time"]) >= now - HISTORY]
-        lockers.append(locker)
+            message = str(error)
+        readings = [r for r in readings if datetime.fromisoformat(r["time"]) >= now - HISTORY]
+        lockers.append({"id": locker_id, "name": name, "error": message, "readings": readings})
     return {"updated_at": now.isoformat(timespec="seconds"), "lockers": lockers}
 
 
@@ -104,8 +109,7 @@ def main(path):
             failed = True
             print(f"::error::{locker['id']}: {locker['error']}")
         else:
-            latest = locker["readings"][-1]
-            print(f"{locker['id']}: {latest['level']} {latest.get('values')}")
+            print(f"{locker['id']}: {locker['readings'][-1] if locker['readings'] else 'brak danych z 24 godzin'}")
     return int(failed)
 
 
