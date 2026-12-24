@@ -51,6 +51,10 @@ jobs:
           git commit -m "Odczyt $(date -u +%FT%TZ)"
           git push origin data
 
+      # Bez tego przeglądarka może połączyć nowy HTML ze starym skryptem z pamięci podręcznej.
+      - name: Dodaj wersję do adresów plików
+        run: sed -i -E "s/(style\.css|app\.js)/\1?v=$GITHUB_SHA/" site/index.html
+
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
