@@ -13,67 +13,93 @@ NOW = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
 
 
 def point(locker_id):
-    return {"name": locker_id, "air_index_level": "GOOD", "address": {"line1": "A 1", "line2": "00-001 B"}}
-
-
-def sensors(locker_id):
-    return {"values": {"PM25": 1.8}}
+    return {"name": locker_id, "address": {"line1": "Polna 1"}, "address_details": {"city": "Wolin"}}
 
 
 def reading(hours):
-    return {"time": (NOW - timedelta(hours=hours)).isoformat(), "level": "MODERATE"}
+    return {"time": (NOW - timedelta(hours=hours)).isoformat(), "level": "GOOD"}
 
 
-class CollectTest(unittest.TestCase):
+def sensors(hours):
+    return lambda locker_id: reading(hours)
+
+
+def state(*readings):
+    return {"lockers": [{"id": "X1", "name": "Stara nazwa", "error": None, "readings": list(readings)}]}
+
+
+class UpdateTest(unittest.TestCase):
+    def run_update(self, previous, fetch_sensors, fetch=point):
+        return collect.update(previous, ["X1"], NOW, fetch, fetch_sensors)["lockers"][0]
+
     def test_appends_and_drops_older_than_24h(self):
-        old = {"lockers": [{"id": "X1", "address": None, "readings": [reading(25), reading(1)], "error": None}]}
-        locker = collect.update(old, ["X1"], NOW, point, sensors)["lockers"][0]
-        self.assertEqual([r["level"] for r in locker["readings"]], ["MODERATE", "GOOD"])
-        self.assertEqual(locker["address"], "A 1, 00-001 B")
+        locker = self.run_update(state(reading(25), reading(1)), sensors(0))
+        self.assertEqual(locker["readings"], [reading(1), reading(0)])
+        self.assertEqual(locker["name"], "Wolin, Polna 1")
 
-    def test_failure_keeps_history_and_other_lockers(self):
+    def test_stale_measurement_is_not_published(self):
+        locker = self.run_update({}, sensors(24 * 13))
+        self.assertEqual(locker["readings"], [])
+        self.assertIsNone(locker["error"])
+
+    def test_repeated_measurement_is_stored_once(self):
+        self.assertEqual(self.run_update(state(reading(5)), sensors(5))["readings"], [reading(5)])
+
+    def test_future_measurement_is_rejected(self):
+        locker = self.run_update(state(reading(1)), sensors(-2))
+        self.assertEqual(locker["readings"], [reading(1)])
+        self.assertIn("przyszłości", locker["error"])
+
+    def test_locker_without_sensors(self):
+        locker = self.run_update({}, lambda locker_id: None)
+        self.assertEqual((locker["readings"], locker["error"]), ([], None))
+
+    def test_failure_keeps_history_and_name(self):
+        def broken(locker_id):
+            raise ValueError("Point not found.")
+
+        locker = self.run_update(state(reading(1)), sensors(0), broken)
+        self.assertEqual((locker["error"], locker["name"], locker["readings"]),
+                         ("Point not found.", "Stara nazwa", [reading(1)]))
+
+    def test_failure_does_not_block_other_lockers(self):
         def fetch(locker_id):
             if locker_id == "BAD":
-                raise ValueError("Point not found.")
+                raise OSError("awaria")
             return point(locker_id)
 
-        old = {"lockers": [{"id": "BAD", "address": "Z", "readings": [reading(1)], "error": None}]}
-        bad, good = collect.update(old, ["BAD", "X1"], NOW, fetch, sensors)["lockers"]
-        self.assertEqual((bad["error"], bad["address"], len(bad["readings"])), ("Point not found.", "Z", 1))
-        self.assertIsNone(good["error"])
-        self.assertEqual(len(good["readings"]), 1)
+        bad, good = collect.update({}, ["BAD", "X1"], NOW, fetch, sensors(0))["lockers"]
+        self.assertEqual((bad["error"], good["error"], len(good["readings"])), ("awaria", None, 1))
 
-    def test_sensor_failure_keeps_index(self):
-        def broken(locker_id):
-            raise ValueError("awaria czujników")
+    def test_removed_locker_disappears(self):
+        self.assertEqual(collect.update(state(reading(1)), [], NOW, point, sensors(0))["lockers"], [])
 
-        locker = collect.update({}, ["X1"], NOW, point, broken)["lockers"][0]
-        self.assertEqual(locker["error"], "awaria czujników")
-        self.assertEqual(locker["readings"][0]["level"], "GOOD")
 
-    def test_sensors_parsed(self):
+class SensorsTest(unittest.TestCase):
+    def test_parsed(self):
         payload = {"current": {
-            "tillDateTime": "2026-01-02T11:59:00Z",
+            "tillDateTime": "2026-01-02T11:59:00.123Z",
+            "index": {"name": "PIJP", "value": 1, "level": "GOOD"},
             "values": [{"name": "PM25", "value": 1.77}, {"name": "PM1", "value": 1}, {"name": "HUMIDITY", "value": None}],
             "standards": [{"name": "WHO", "pollutant": "PM25", "limit": 15.0, "percent": 11.82}],
         }}
         with mock.patch.object(collect, "get_json", return_value=payload):
             result = collect.fetch_sensors("X1")
-        self.assertEqual(result["values"], {"PM25": 1.8})
-        self.assertEqual(result["norms"], {"PM25": {"limit": 15.0, "percent": 12}})
+        self.assertEqual(result, {
+            "time": "2026-01-02T11:59:00+00:00", "level": "GOOD", "values": {"PM25": 1.8},
+            "norms": {"PM25": {"limit": 15.0, "percent": 12}},
+        })
 
-    def test_sensors_missing_or_malformed(self):
+    def test_missing_or_malformed(self):
         missing = urllib.error.HTTPError("", 404, "Not Found", {}, None)
         with mock.patch.object(collect, "get_json", side_effect=missing):
-            self.assertEqual(collect.fetch_sensors("X1"), {})
+            self.assertIsNone(collect.fetch_sensors("X1"))
         with mock.patch.object(collect, "get_json", return_value={}), self.assertRaises(ValueError):
             collect.fetch_sensors("X1")
 
-    def test_removed_locker_disappears(self):
-        old = {"lockers": [{"id": "X1", "address": None, "readings": [], "error": None}]}
-        self.assertEqual(collect.update(old, [], NOW, point, sensors)["lockers"], [])
 
-    def test_config_normalised_and_validated(self):
+class ConfigTest(unittest.TestCase):
+    def test_normalised_and_validated(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "lockers.json"
             path.write_text('["siw01bapp", "SIW01BAPP"]')

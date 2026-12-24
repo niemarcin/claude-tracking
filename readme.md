@@ -12,8 +12,14 @@ Dopisz identyfikator w `lockers.json` na gałęzi `master`:
 ["SIW01BAPP", "INNY_ID"]
 ```
 
-Wiele paczkomatów nie podaje indeksu. Sprawdź pole `air_index_level` pod adresem
-`https://api-pl-points.easypack24.net/v1/points/<ID>`; `null` oznacza brak danych.
+Większość paczkomatów nie ma czujników. Sprawdź adres
+`https://api-pl-points.easypack24.net/v1/points/<ID>/air-sensors`: odpowiedź 404 oznacza brak czujników.
+
+## Nieaktualne dane
+
+API potrafi długo zwracać ten sam, stary pomiar. Dlatego każdy pomiar jest zapisywany z czasem podanym
+przez czujnik, a pomiary starsze niż 24 godziny są pomijane. Paczkomat bez pomiaru z ostatnich 24 godzin
+ma na liście oznaczenie „dane niedostępne”.
 
 ## Uruchomienie na GitHub
 
@@ -33,8 +39,8 @@ python3 -m http.server -d site
 
 ## Źródło danych
 
-- `/v1/points/<ID>`: adres i ogólny indeks jakości powietrza.
-- `/v1/points/<ID>/air-sensors`: pomiary z czujników. Adres pochodzi z integracji
+- `/v1/points/<ID>`: adres paczkomatu.
+- `/v1/points/<ID>/air-sensors`: indeks jakości powietrza i pomiary z czujników. Adres pochodzi z integracji
   [CyberDeer/InPost-Air](https://github.com/CyberDeer/InPost-Air). Nie znaleźliśmy jego oficjalnej
   dokumentacji, więc może się zmienić bez zapowiedzi.
 

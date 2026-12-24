@@ -32,12 +32,22 @@ summary { cursor: pointer; }
 
 .lockers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 16px; margin: 20px 0; }
 .locker { border-left: 4px solid var(--series); padding-left: 12px; }
-.legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 8px 0 20px; padding: 0; font-size: .875rem; }
+.legend { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 4px 24px; margin: 8px 0 20px; padding: 0; font-size: .875rem; }
 .key { display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--series); vertical-align: middle; margin-right: 8px; }
 
-.chart { position: relative; }
+.options .disabled { cursor: default; color: var(--muted); }
+.unavailable { margin-left: 8px; padding: 1px 8px; border: 1px solid var(--grid); border-radius: 10px; font-size: .75rem; }
+.toolbar { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  background: var(--page); padding: 10px 0; font-size: .875rem; }
+.range { flex: 1 1 200px; font-variant-numeric: tabular-nums; }
+button { min-width: 40px; height: 40px; padding: 0 12px; border: 1px solid var(--grid); border-radius: 8px;
+  background: var(--surface); color: var(--text); font: inherit; font-size: 1rem; cursor: pointer; }
+button:disabled { color: var(--muted); opacity: .5; cursor: default; }
+/* pan-y: przewijanie strony zostaje przeglądarce, a gesty w poziomie i dwoma palcami trafiają do wykresu */
+.chart { position: relative; touch-action: pan-y; user-select: none; }
 svg { display: block; width: 100%; overflow: visible; }
-svg:focus-visible { outline: 2px solid var(--c0); outline-offset: 4px; }
+.chart:focus { outline: none; }
+.chart:focus-visible { outline: 2px solid var(--c0); outline-offset: 4px; }
 svg text { fill: var(--muted); font-size: 12px; }
 .grid { stroke: var(--grid); }
 .line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; }
@@ -45,9 +55,17 @@ svg text { fill: var(--muted); font-size: 12px; }
 .cross { stroke: var(--muted); }
 .tip { position: absolute; z-index: 1; top: 2px; transform: translate(-50%, -100%); background: var(--surface); color: var(--text);
   border: 1px solid var(--grid); box-shadow: 0 4px 12px #0003; padding: 6px 10px; border-radius: 6px; font-size: .8125rem;
-  white-space: nowrap; pointer-events: none; }
+  width: max-content; max-width: 100%; pointer-events: none; }
+.tip .muted { font-size: .75rem; }
 
 details.card { font-size: .875rem; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; margin-top: 8px; width: 100%; }
 th, td { text-align: left; white-space: nowrap; padding: 4px 16px 4px 0; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+.legend li, .tip > div + div { padding-left: 22px; }
+.legend .key, .tip .key { margin-left: -22px; }
+
+@media (max-width: 480px) {
+  .range { flex-basis: 100%; }
+  .toolbar button { flex: 1; }
+}
