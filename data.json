@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-24T11:40:04+00:00",
+ "updated_at": "2026-12-24T11:54:45+00:00",
  "lockers": [
   {
    "address": "Odrzańska 4D, 72-605 Świnoujście",
@@ -11,6 +11,28 @@
     {
      "time": "2026-12-24T11:40:04+00:00",
      "level": "VERY_GOOD"
+    },
+    {
+     "time": "2026-12-24T11:54:45+00:00",
+     "level": "VERY_GOOD",
+     "measured": "2026-12-24T11:54:19.169Z",
+     "values": {
+      "PM25": 3.5,
+      "PM10": 5.9,
+      "TEMPERATURE": 8.1,
+      "HUMIDITY": 100.0,
+      "PRESSURE": 1006.4
+     },
+     "norms": {
+      "PM25": {
+       "limit": 25.0,
+       "percent": 14
+      },
+      "PM10": {
+       "limit": 50.0,
+       "percent": 12
+      }
+     }
     }
    ],
    "id": "SIW01BAPP",
@@ -22,6 +44,28 @@
     {
      "time": "2026-12-24T11:40:04+00:00",
      "level": "VERY_GOOD"
+    },
+    {
+     "time": "2026-12-24T11:54:45+00:00",
+     "level": "VERY_GOOD",
+     "measured": "2026-12-24T11:49:16.404Z",
+     "values": {
+      "PM25": 1.9,
+      "PM10": 2.8,
+      "PRESSURE": 1005.3,
+      "HUMIDITY": 94.0,
+      "TEMPERATURE": 7.1
+     },
+     "norms": {
+      "PM10": {
+       "limit": 45.0,
+       "percent": 6
+      },
+      "PM25": {
+       "limit": 15.0,
+       "percent": 13
+      }
+     }
     }
    ],
    "id": "SIW10M",
