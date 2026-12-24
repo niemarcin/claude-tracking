@@ -1,7 +1,7 @@
 # Powietrze i pogoda przy paczkomatach
 
 Statyczna strona z danymi z czujników paczkomatów InPost: indeks jakości powietrza, PM2.5, PM10,
-temperatura, ciśnienie i wilgotność. Pokazuje bieżący odczyt i wykresy z 24 godzin.
+temperatura, ciśnienie i wilgotność. Pokazuje bieżący odczyt i wykresy z ostatnich 24 godzin, 7 lub 30 dni.
 Paczkomaty wybrane z listy rozwijanej (do 8) są porównywane na wspólnych wykresach.
 
 ## Dodanie paczkomatu
@@ -18,7 +18,8 @@ Większość paczkomatów nie ma czujników. Sprawdź adres
 ## Nieaktualne dane
 
 API potrafi długo zwracać ten sam, stary pomiar. Dlatego każdy pomiar jest zapisywany z czasem podanym
-przez czujnik, a pomiary starsze niż 24 godziny są pomijane. Paczkomat bez pomiaru z ostatnich 24 godzin
+przez czujnik, a pomiar starszy niż 24 godziny w chwili odczytu jest pomijany. Zapisane pomiary są
+przechowywane przez 30 dni. Paczkomat bez pomiaru z ostatnich 24 godzin
 ma na liście oznaczenie „dane niedostępne”.
 
 ## Uruchomienie na GitHub

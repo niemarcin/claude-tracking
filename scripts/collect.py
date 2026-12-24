@@ -1,4 +1,4 @@
-"""Pobiera jakość powietrza i pogodę z paczkomatów i utrzymuje historię z 24 godzin.
+"""Pobiera jakość powietrza i pogodę z paczkomatów i utrzymuje historię z 30 dni.
 
 Użycie: python3 scripts/collect.py ŚCIEŻKA_DO_DATA_JSON
 Kod wyjścia 1 oznacza, że co najmniej jednego paczkomatu nie udało się odczytać.
@@ -14,7 +14,8 @@ from pathlib import Path
 
 API = "https://api-pl-points.easypack24.net/v1/points/"
 CONFIG = Path(__file__).resolve().parent.parent / "lockers.json"
-HISTORY = timedelta(hours=24)
+HISTORY = timedelta(days=30)
+MAX_AGE = timedelta(hours=24)  # starszy pomiar w odpowiedzi API uznajemy za nieaktualny
 ATTEMPTS = 3
 PARAMETERS = {"PM25", "PM10", "TEMPERATURE", "PRESSURE", "HUMIDITY"}
 
@@ -79,7 +80,8 @@ def update(previous, ids, now, fetch=fetch, fetch_sensors=fetch_sensors):
     lockers = []
     for locker_id in ids:
         old = known.get(locker_id, {})
-        name, readings, message = old.get("name"), list(old.get("readings", [])), None
+        name, norms, message = old.get("name"), old.get("norms", {}), None
+        readings = [{key: r[key] for key in ("time", "level", "values") if key in r} for r in old.get("readings", [])]
         try:
             point = fetch(locker_id)
             parts = [(point.get("address_details") or {}).get("city"), (point.get("address") or {}).get("line1")]
@@ -89,27 +91,29 @@ def update(previous, ids, now, fetch=fetch, fetch_sensors=fetch_sensors):
                 measured = datetime.fromisoformat(reading["time"])
                 if measured > now + timedelta(minutes=10):
                     raise ValueError(f"czas pomiaru z przyszłości: {reading['time']}")
-                # API potrafi tygodniami zwracać ten sam pomiar, więc zapisujemy tylko nowsze.
-                if not readings or measured > datetime.fromisoformat(readings[-1]["time"]):
+                norms = reading.pop("norms", {})
+                # API potrafi tygodniami zwracać ten sam pomiar, więc zapisujemy tylko świeże i nowe.
+                is_new = not readings or measured > datetime.fromisoformat(readings[-1]["time"])
+                if is_new and measured >= now - MAX_AGE:
                     readings.append(reading)
         except (OSError, ValueError) as error:
             message = str(error)
         readings = [r for r in readings if datetime.fromisoformat(r["time"]) >= now - HISTORY]
-        lockers.append({"id": locker_id, "name": name, "error": message, "readings": readings})
+        lockers.append({"id": locker_id, "name": name, "norms": norms, "error": message, "readings": readings})
     return {"updated_at": now.isoformat(timespec="seconds"), "lockers": lockers}
 
 
 def main(path):
     previous = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     data = update(previous, load_config(), datetime.now(timezone.utc))
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     failed = False
     for locker in data["lockers"]:
         if locker["error"]:
             failed = True
             print(f"::error::{locker['id']}: {locker['error']}")
         else:
-            print(f"{locker['id']}: {locker['readings'][-1] if locker['readings'] else 'brak danych z 24 godzin'}")
+            print(f"{locker['id']}: {locker['readings'][-1] if locker['readings'] else 'brak pomiarów'}")
     return int(failed)
 
 

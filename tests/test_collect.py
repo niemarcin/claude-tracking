@@ -32,15 +32,22 @@ class UpdateTest(unittest.TestCase):
     def run_update(self, previous, fetch_sensors, fetch=point):
         return collect.update(previous, ["X1"], NOW, fetch, fetch_sensors)["lockers"][0]
 
-    def test_appends_and_drops_older_than_24h(self):
-        locker = self.run_update(state(reading(25), reading(1)), sensors(0))
-        self.assertEqual(locker["readings"], [reading(1), reading(0)])
+    def test_appends_and_drops_older_than_30_days(self):
+        locker = self.run_update(state(reading(24 * 30 + 1), reading(24 * 29), reading(1)), sensors(0))
+        self.assertEqual(locker["readings"], [reading(24 * 29), reading(1), reading(0)])
         self.assertEqual(locker["name"], "Wolin, Polna 1")
 
     def test_stale_measurement_is_not_published(self):
         locker = self.run_update({}, sensors(24 * 13))
         self.assertEqual(locker["readings"], [])
         self.assertIsNone(locker["error"])
+
+    def test_norms_are_stored_once_per_locker(self):
+        norms = {"PM25": {"limit": 15, "percent": 12}}
+        old = {**reading(1), "norms": {"PM25": {"limit": 1, "percent": 1}}}
+        locker = self.run_update(state(old), lambda locker_id: {**reading(0), "norms": norms})
+        self.assertEqual(locker["norms"], norms)
+        self.assertEqual(locker["readings"], [reading(1), reading(0)])
 
     def test_repeated_measurement_is_stored_once(self):
         self.assertEqual(self.run_update(state(reading(5)), sensors(5))["readings"], [reading(5)])

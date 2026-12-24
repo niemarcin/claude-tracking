@@ -30,7 +30,7 @@ jobs:
       - name: Przygotuj gałąź data
         run: |
           if [ -n "$(git ls-remote --heads origin data)" ]; then
-            git fetch origin data
+            git fetch --depth=1 origin data
             git worktree add -B data "$RUNNER_TEMP/data" FETCH_HEAD
           else
             git worktree add --orphan -b data "$RUNNER_TEMP/data"
