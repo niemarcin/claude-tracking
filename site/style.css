@@ -16,6 +16,10 @@ p { margin: 0; }
 .muted { color: var(--muted); font-size: .875rem; }
 .card { background: var(--surface); border-radius: 12px; padding: 20px; margin: 20px 0; }
 .level { font-size: 2.25rem; font-weight: 600; line-height: 1.2; margin-top: 16px; }
+.value { font-size: 1.5rem; font-weight: 600; line-height: 1.2; }
+.parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 8px 32px; }
+.parameters > div { display: flex; flex-direction: column; min-width: 0; }
+.parameters .chart { margin-top: auto; padding-top: 12px; }
 .warning { border-left: 3px solid var(--critical); padding-left: 10px; margin-top: 12px; font-size: .875rem; }
 .chart { position: relative; }
 svg { display: block; width: 100%; overflow: visible; }
@@ -30,4 +34,5 @@ svg text { fill: var(--muted); font-size: 12px; }
 details { margin-top: 16px; font-size: .875rem; }
 summary { cursor: pointer; }
 table { border-collapse: collapse; margin-top: 8px; width: 100%; }
-th, td { text-align: left; padding: 4px 0; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+.scroll { overflow-x: auto; }
+th, td { text-align: left; white-space: nowrap; padding: 4px 16px 4px 0; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }

@@ -1,4 +1,4 @@
-"""Pobiera indeks jakości powietrza paczkomatów i utrzymuje historię z 24 godzin.
+"""Pobiera jakość powietrza i pogodę z paczkomatów i utrzymuje historię z 24 godzin.
 
 Użycie: python3 scripts/collect.py ŚCIEŻKA_DO_DATA_JSON
 Kod wyjścia 1 oznacza, że co najmniej jednego paczkomatu nie udało się odczytać.
@@ -7,6 +7,7 @@ import json
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +16,7 @@ API = "https://api-pl-points.easypack24.net/v1/points/"
 CONFIG = Path(__file__).resolve().parent.parent / "lockers.json"
 HISTORY = timedelta(hours=24)
 ATTEMPTS = 3
+PARAMETERS = {"PM25", "PM10", "TEMPERATURE", "PRESSURE", "HUMIDITY"}
 
 
 def load_config(path=CONFIG):
@@ -28,26 +30,49 @@ def load_config(path=CONFIG):
     return ids
 
 
-def fetch(locker_id):
+def get_json(path):
     request = urllib.request.Request(
-        API + locker_id, headers={"Accept": "application/json", "User-Agent": "locker-air/1.0"}
+        API + path, headers={"Accept": "application/json", "User-Agent": "locker-air/1.0"}
     )
     for attempt in range(1, ATTEMPTS + 1):
         try:
             with urllib.request.urlopen(request, timeout=20) as response:
-                point = json.load(response)
-            break
-        except (OSError, ValueError):
-            if attempt == ATTEMPTS:
+                return json.load(response)
+        except (OSError, ValueError) as error:
+            missing = isinstance(error, urllib.error.HTTPError) and error.code == 404
+            if missing or attempt == ATTEMPTS:
                 raise
             time.sleep(2 * attempt)
+
+
+def fetch(locker_id):
+    point = get_json(locker_id)
     # Dla nieznanego paczkomatu API zwraca HTTP 200 z opisem błędu w treści.
     if point.get("name") != locker_id:
         raise ValueError(point.get("error") or "nieoczekiwana odpowiedź API")
     return point
 
 
-def update(previous, ids, now, fetch=fetch):
+def fetch_sensors(locker_id):
+    """Zwraca pomiary z czujników; pusty słownik, gdy paczkomat ich nie ma."""
+    try:
+        current = get_json(f"{locker_id}/air-sensors")["current"]
+        return {
+            "measured": current["tillDateTime"],
+            "values": {v["name"]: round(v["value"], 1) for v in current["values"]
+                       if v["name"] in PARAMETERS and v["value"] is not None},
+            "norms": {s["pollutant"]: {"limit": s["limit"], "percent": round(s["percent"])}
+                      for s in current.get("standards") or [] if s["name"] == "WHO"},
+        }
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return {}
+        raise
+    except (KeyError, TypeError) as error:
+        raise ValueError(f"nieoczekiwany format danych z czujników: {error!r}") from error
+
+
+def update(previous, ids, now, fetch=fetch, fetch_sensors=fetch_sensors):
     """Zwraca nowy stan danych; błąd jednego paczkomatu nie blokuje pozostałych."""
     known = {locker["id"]: locker for locker in previous.get("lockers", [])}
     lockers = []
@@ -58,7 +83,10 @@ def update(previous, ids, now, fetch=fetch):
             point = fetch(locker_id)
             address = point.get("address") or {}
             locker["address"] = ", ".join(filter(None, [address.get("line1"), address.get("line2")])) or None
-            readings.append({"time": now.isoformat(timespec="seconds"), "level": point.get("air_index_level")})
+            reading = {"time": now.isoformat(timespec="seconds"), "level": point.get("air_index_level")}
+            readings.append(reading)
+            # Błąd czujników nie kasuje odczytanego wcześniej indeksu.
+            reading.update(fetch_sensors(locker_id))
         except (OSError, ValueError) as error:
             locker["error"] = str(error)
         locker["readings"] = [r for r in readings if datetime.fromisoformat(r["time"]) >= now - HISTORY]
@@ -76,7 +104,8 @@ def main(path):
             failed = True
             print(f"::error::{locker['id']}: {locker['error']}")
         else:
-            print(f"{locker['id']}: {locker['readings'][-1]['level']}")
+            latest = locker["readings"][-1]
+            print(f"{locker['id']}: {latest['level']} {latest.get('values')}")
     return int(failed)
 
 

@@ -9,6 +9,14 @@ const LEVELS = [
   ["GOOD", "Dobra"],
   ["VERY_GOOD", "Bardzo dobra"],
 ];
+// span: najmniejszy zakres osi Y, żeby drobne wahania nie wyglądały na duże.
+const PARAMETERS = [
+  { key: "PM25", name: "PM2.5", unit: "µg/m³", span: 10, fromZero: true },
+  { key: "PM10", name: "PM10", unit: "µg/m³", span: 10, fromZero: true },
+  { key: "TEMPERATURE", name: "Temperatura", unit: "°C", span: 4 },
+  { key: "PRESSURE", name: "Ciśnienie", unit: "hPa", span: 4 },
+  { key: "HUMIDITY", name: "Wilgotność", unit: "%", span: 10 },
+];
 const HOUR = 3600e3;
 const MAX_GAP = 3 * HOUR; // dłuższa przerwa między odczytami przerywa linię
 const rank = (level) => LEVELS.findIndex(([key]) => key === level);
@@ -31,22 +39,49 @@ function svg(tag, attributes, text) {
   return node;
 }
 
-function drawChart(box, readings, now) {
+const number = (value) => value.toLocaleString("pl-PL", { maximumFractionDigits: 1 });
+const withUnit = (value, { unit }) => `${number(value)}${unit === "%" ? "" : "\u00a0"}${unit}`;
+
+const LEVEL_AXIS = {
+  name: "Indeks jakości powietrza", left: 96, row: 28, stepped: true,
+  ticks: LEVELS.map(([, name], value) => ({ value, name })),
+  describe: (value) => LEVELS[value][1],
+};
+
+function numberAxis(parameter, values) {
+  const high = Math.max(...values, parameter.fromZero ? parameter.span : -Infinity);
+  const low = parameter.fromZero ? 0 : Math.min(...values, Math.ceil(high) - parameter.span);
+  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find((s) => (high - low) / s <= 4) ?? 2000;
+  const ticks = [];
+  for (let value = Math.floor(low / step) * step; ; value += step) {
+    ticks.push({ value, name: number(value) });
+    if (value >= high) break;
+  }
+  return {
+    name: parameter.name, left: 48, row: 96 / (ticks.length - 1), ticks,
+    describe: (value) => withUnit(value, parameter),
+  };
+}
+
+// data: [{ time, value }], gdzie value === null oznacza brak pomiaru
+function drawChart(box, data, now, axis) {
   const width = box.clientWidth;
-  const left = 96, right = width - 10, top = 12, row = 28;
-  const bottom = top + row * (LEVELS.length - 1);
+  const { left, row, ticks } = axis;
+  const right = width - 10, top = 12;
+  const bottom = top + row * (ticks.length - 1);
+  const lowest = ticks[0].value, highest = ticks.at(-1).value;
   const start = now - 24 * HOUR;
   const x = (time) => left + ((time - start) / (24 * HOUR)) * (right - left);
-  const y = (level) => bottom - rank(level) * row;
+  const y = (value) => bottom - ((value - lowest) / (highest - lowest)) * (bottom - top);
   const chart = svg("svg", {
     viewBox: `0 0 ${width} ${bottom + 32}`, height: bottom + 32, tabindex: 0, role: "img",
-    "aria-label": "Indeks jakości powietrza z ostatnich 24 godzin. Strzałki przełączają odczyty.",
+    "aria-label": `${axis.name}, ostatnie 24 godziny. Strzałki przełączają odczyty.`,
   });
 
-  for (const [key, name] of LEVELS) {
+  for (const { value, name } of ticks) {
     chart.append(
-      svg("line", { class: "grid", x1: left, x2: right, y1: y(key), y2: y(key) }),
-      svg("text", { x: 0, y: y(key) + 4 }, name),
+      svg("line", { class: "grid", x1: left, x2: right, y1: y(value), y2: y(value) }),
+      svg("text", { x: 0, y: y(value) + 4 }, name),
     );
   }
   const step = width < 480 ? 6 : 3;
@@ -57,16 +92,18 @@ function drawChart(box, readings, now) {
     chart.append(svg("text", { x: x(+tick), y: bottom + 26, "text-anchor": "middle" }, clock(tick)));
   }
 
-  const points = readings.filter((r) => rank(r.level) >= 0);
+  const points = data.filter((r) => r.value !== null);
   let path = "";
-  readings.forEach((r, i) => {
-    if (rank(r.level) < 0) return;
-    const before = readings[i - 1];
-    const joined = before && rank(before.level) >= 0 && r.time - before.time <= MAX_GAP;
-    path += joined ? `H${x(r.time)}V${y(r.level)}` : `M${x(r.time)} ${y(r.level)}`;
+  data.forEach((r, i) => {
+    if (r.value === null) return;
+    const before = data[i - 1];
+    const joined = before && before.value !== null && r.time - before.time <= MAX_GAP;
+    if (!joined) path += `M${x(r.time)} ${y(r.value)}`;
+    else if (axis.stepped) path += `H${x(r.time)}V${y(r.value)}`;
+    else path += `L${x(r.time)} ${y(r.value)}`;
   });
   chart.append(svg("path", { class: "line", d: path }));
-  for (const r of points) chart.append(svg("circle", { class: "dot", cx: x(r.time), cy: y(r.level), r: 5 }));
+  for (const r of points) chart.append(svg("circle", { class: "dot", cx: x(r.time), cy: y(r.value), r: axis.stepped ? 5 : 3.5 }));
 
   const cross = svg("line", { class: "cross", y1: top, y2: bottom, visibility: "hidden" });
   const tip = html("div", "tip");
@@ -79,7 +116,7 @@ function drawChart(box, readings, now) {
     cross.setAttribute("x1", x(r.time));
     cross.setAttribute("x2", x(r.time));
     cross.setAttribute("visibility", "visible");
-    tip.textContent = `${label(r.level)} · ${full(r.time)}`;
+    tip.textContent = `${axis.describe(r.value)} · ${full(r.time)}`;
     tip.hidden = false;
     const half = tip.offsetWidth / 2;
     tip.style.left = `${Math.max(half, Math.min(width - half, x(r.time)))}px`;
@@ -107,6 +144,31 @@ function drawChart(box, readings, now) {
   box.replaceChildren(chart, tip);
 }
 
+function addChart(parent, data, now, axis) {
+  const box = html("div", "chart");
+  parent.append(box);
+  let drawnWidth = 0;
+  new ResizeObserver(() => {
+    if (box.clientWidth === drawnWidth) return;
+    drawnWidth = box.clientWidth;
+    drawChart(box, data, now, axis);
+  }).observe(box);
+}
+
+function renderParameter(parent, parameter, readings, now) {
+  const data = readings.map((r) => ({ time: r.time, value: r.values?.[parameter.key] ?? null }));
+  const values = data.map((r) => r.value).filter((value) => value !== null);
+  if (!values.length) return;
+  const latest = data.at(-1).value;
+  const norm = readings.at(-1).norms?.[parameter.key];
+  const box = html("div");
+  box.append(html("h3", "", parameter.name));
+  box.append(html("p", "value", latest === null ? "Brak danych" : withUnit(latest, parameter)));
+  if (norm) box.append(html("p", "muted", `${norm.percent}% normy WHO (${withUnit(norm.limit, parameter)})`));
+  parent.append(box);
+  addChart(box, data, now, numberAxis(parameter, values));
+}
+
 function renderLocker(locker, now) {
   const readings = locker.readings
     .map((r) => ({ ...r, time: Date.parse(r.time) }))
@@ -117,32 +179,39 @@ function renderLocker(locker, now) {
   card.append(html("h2", "", locker.id));
   if (locker.address) card.append(html("p", "muted", locker.address));
   card.append(html("p", "level", latest ? label(latest.level) : "Brak odczytów"));
-  if (latest) card.append(html("p", "muted", `Indeks jakości powietrza, odczyt: ${full(latest.time)}`));
+  if (latest) card.append(html("p", "muted", `Indeks jakości powietrza, pomiar: ${full(latest.measured ?? latest.time)}`));
   if (locker.error) card.append(html("p", "warning", `Ostatni odczyt nieudany: ${locker.error}`));
   if (latest && latest.level == null) {
     card.append(html("p", "warning", "InPost nie podaje teraz indeksu dla tego paczkomatu."));
   }
-  if (!readings.some((r) => rank(r.level) >= 0)) return;
+  if (!readings.length) return;
 
-  card.append(html("h3", "", "Ostatnie 24 godziny"));
-  const box = html("div", "chart");
-  card.append(box);
-  let drawnWidth = 0;
-  new ResizeObserver(() => {
-    if (box.clientWidth === drawnWidth) return;
-    drawnWidth = box.clientWidth;
-    drawChart(box, readings, now);
-  }).observe(box);
+  const levels = readings.map((r) => ({ time: r.time, value: rank(r.level) < 0 ? null : rank(r.level) }));
+  if (levels.some((r) => r.value !== null)) {
+    card.append(html("h3", "", "Ostatnie 24 godziny"));
+    addChart(card, levels, now, LEVEL_AXIS);
+  }
+  const grid = html("div", "parameters");
+  card.append(grid);
+  for (const parameter of PARAMETERS) renderParameter(grid, parameter, readings, now);
 
   const details = html("details");
   const table = html("table");
   const head = table.createTHead().insertRow();
-  head.append(html("th", "", "Czas"), html("th", "", "Jakość powietrza"));
+  head.append(html("th", "", "Czas"), html("th", "", "Indeks"));
+  for (const { name, unit } of PARAMETERS) head.append(html("th", "", `${name} [${unit}]`));
   const body = table.createTBody();
   for (const r of [...readings].reverse()) {
-    body.insertRow().append(html("td", "", full(r.time)), html("td", "", label(r.level)));
+    const row = body.insertRow();
+    row.append(html("td", "", full(r.time)), html("td", "", label(r.level)));
+    for (const { key } of PARAMETERS) {
+      const value = r.values?.[key];
+      row.append(html("td", "", value == null ? "–" : number(value)));
+    }
   }
-  details.append(html("summary", "", "Pokaż odczyty w tabeli"), table);
+  const scroll = html("div", "scroll");
+  scroll.append(table);
+  details.append(html("summary", "", "Pokaż odczyty w tabeli"), scroll);
   card.append(details);
 }
 
