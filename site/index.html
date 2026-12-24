@@ -3,15 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Jakość powietrza przy paczkomatach</title>
+<title>Powietrze i pogoda przy paczkomatach</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main>
-  <h1>Jakość powietrza przy paczkomatach</h1>
+  <h1>Powietrze i pogoda przy paczkomatach</h1>
   <p id="updated" class="muted">Wczytywanie…</p>
-  <div id="lockers"></div>
+  <details id="picker" class="picker" hidden></details>
+  <div id="content"></div>
   <footer class="muted">Źródło: publiczne API punktów InPost. Odczyt co godzinę, możliwe opóźnienia.</footer>
 </main>
 <script src="app.js"></script>

@@ -9,8 +9,18 @@ const LEVELS = [
   ["GOOD", "Dobra"],
   ["VERY_GOOD", "Bardzo dobra"],
 ];
+// span: najmniejszy zakres osi Y, żeby drobne wahania nie wyglądały na duże.
+const PARAMETERS = [
+  { key: "PM25", name: "PM2.5", unit: "µg/m³", span: 10, fromZero: true },
+  { key: "PM10", name: "PM10", unit: "µg/m³", span: 10, fromZero: true },
+  { key: "TEMPERATURE", name: "Temperatura", unit: "°C", span: 4 },
+  { key: "PRESSURE", name: "Ciśnienie", unit: "hPa", span: 4 },
+  { key: "HUMIDITY", name: "Wilgotność", unit: "%", span: 10 },
+];
 const HOUR = 3600e3;
 const MAX_GAP = 3 * HOUR; // dłuższa przerwa między odczytami przerywa linię
+const MAX_SELECTED = 8; // tyle rozróżnialnych kolorów ma paleta w style.css
+const STORAGE_KEY = "selected-lockers";
 const rank = (level) => LEVELS.findIndex(([key]) => key === level);
 const label = (level) => (level == null ? "Brak danych" : LEVELS[rank(level)]?.[1] ?? level);
 const format = (time, options) => new Date(time).toLocaleString("pl-PL", options);
@@ -31,22 +41,49 @@ function svg(tag, attributes, text) {
   return node;
 }
 
-function drawChart(box, readings, now) {
+const number = (value) => value.toLocaleString("pl-PL", { maximumFractionDigits: 1 });
+const withUnit = (value, { unit }) => `${number(value)}${unit === "%" ? "" : "\u00a0"}${unit}`;
+
+const LEVEL_AXIS = {
+  name: "Indeks jakości powietrza", left: 96, row: 28, stepped: true,
+  ticks: LEVELS.map(([, name], value) => ({ value, name })),
+  describe: (value) => LEVELS[value][1],
+};
+
+function numberAxis(parameter, values) {
+  const high = Math.max(...values, parameter.fromZero ? parameter.span : -Infinity);
+  const low = parameter.fromZero ? 0 : Math.min(...values, Math.ceil(high) - parameter.span);
+  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find((s) => (high - low) / s <= 4) ?? 2000;
+  const ticks = [];
+  for (let value = Math.floor(low / step) * step; ; value += step) {
+    ticks.push({ value, name: number(value) });
+    if (value >= high) break;
+  }
+  return {
+    name: parameter.name, left: 48, row: 96 / (ticks.length - 1), ticks,
+    describe: (value) => withUnit(value, parameter),
+  };
+}
+
+// series: [{ id, slot, data: [{ time, value }] }], gdzie value === null oznacza brak pomiaru
+function drawChart(box, series, now, axis) {
   const width = box.clientWidth;
-  const left = 96, right = width - 10, top = 12, row = 28;
-  const bottom = top + row * (LEVELS.length - 1);
+  const { left, row, ticks } = axis;
+  const right = width - 10, top = 12;
+  const bottom = top + row * (ticks.length - 1);
+  const lowest = ticks[0].value, highest = ticks.at(-1).value;
   const start = now - 24 * HOUR;
   const x = (time) => left + ((time - start) / (24 * HOUR)) * (right - left);
-  const y = (level) => bottom - rank(level) * row;
+  const y = (value) => bottom - ((value - lowest) / (highest - lowest)) * (bottom - top);
   const chart = svg("svg", {
     viewBox: `0 0 ${width} ${bottom + 32}`, height: bottom + 32, tabindex: 0, role: "img",
-    "aria-label": "Indeks jakości powietrza z ostatnich 24 godzin. Strzałki przełączają odczyty.",
+    "aria-label": `${axis.name}, ostatnie 24 godziny: ${series.map((s) => s.id).join(", ")}. Strzałki przełączają odczyty.`,
   });
 
-  for (const [key, name] of LEVELS) {
+  for (const { value, name } of ticks) {
     chart.append(
-      svg("line", { class: "grid", x1: left, x2: right, y1: y(key), y2: y(key) }),
-      svg("text", { x: 0, y: y(key) + 4 }, name),
+      svg("line", { class: "grid", x1: left, x2: right, y1: y(value), y2: y(value) }),
+      svg("text", { x: 0, y: y(value) + 4 }, name),
     );
   }
   const step = width < 480 ? 6 : 3;
@@ -57,93 +94,220 @@ function drawChart(box, readings, now) {
     chart.append(svg("text", { x: x(+tick), y: bottom + 26, "text-anchor": "middle" }, clock(tick)));
   }
 
-  const points = readings.filter((r) => rank(r.level) >= 0);
-  let path = "";
-  readings.forEach((r, i) => {
-    if (rank(r.level) < 0) return;
-    const before = readings[i - 1];
-    const joined = before && rank(before.level) >= 0 && r.time - before.time <= MAX_GAP;
-    path += joined ? `H${x(r.time)}V${y(r.level)}` : `M${x(r.time)} ${y(r.level)}`;
+  series.forEach(({ slot, data }, index) => {
+    // Indeks ma tylko kilka poziomów, więc równe linie rozsuwamy, żeby się nie zakrywały.
+    const offset = axis.stepped ? (index - (series.length - 1) / 2) * 3 : 0;
+    const lineY = (value) => y(value) + offset;
+    const group = svg("g", { class: `slot-${slot}` });
+    let path = "";
+    data.forEach((r, i) => {
+      if (r.value === null) return;
+      const before = data[i - 1];
+      const joined = before && before.value !== null && r.time - before.time <= MAX_GAP;
+      if (!joined) path += `M${x(r.time)} ${lineY(r.value)}`;
+      else if (axis.stepped) path += `H${x(r.time)}V${lineY(r.value)}`;
+      else path += `L${x(r.time)} ${lineY(r.value)}`;
+    });
+    group.append(svg("path", { class: "line", d: path }));
+    for (const r of data) {
+      if (r.value !== null) group.append(svg("circle", { class: "dot", cx: x(r.time), cy: lineY(r.value), r: 3.5 }));
+    }
+    chart.append(group);
   });
-  chart.append(svg("path", { class: "line", d: path }));
-  for (const r of points) chart.append(svg("circle", { class: "dot", cx: x(r.time), cy: y(r.level), r: 5 }));
 
+  const times = [...new Set(series.flatMap((s) => s.data.filter((r) => r.value !== null).map((r) => r.time)))]
+    .sort((a, b) => a - b);
   const cross = svg("line", { class: "cross", y1: top, y2: bottom, visibility: "hidden" });
   const tip = html("div", "tip");
   tip.hidden = true;
   chart.append(cross);
-  let selected = points.length - 1;
+  let selected = times.length - 1;
   const show = (index) => {
-    selected = Math.max(0, Math.min(points.length - 1, index));
-    const r = points[selected];
-    cross.setAttribute("x1", x(r.time));
-    cross.setAttribute("x2", x(r.time));
+    selected = Math.max(0, Math.min(times.length - 1, index));
+    const time = times[selected];
+    cross.setAttribute("x1", x(time));
+    cross.setAttribute("x2", x(time));
     cross.setAttribute("visibility", "visible");
-    tip.textContent = `${label(r.level)} · ${full(r.time)}`;
+    tip.replaceChildren(html("div", "", full(time)));
+    for (const { id, slot, data } of series) {
+      const value = data.find((r) => r.time === time)?.value ?? null;
+      const line = html("div");
+      line.append(html("span", `key slot-${slot}`), html("b", "", value === null ? "Brak danych" : axis.describe(value)), ` ${id}`);
+      tip.append(line);
+    }
     tip.hidden = false;
     const half = tip.offsetWidth / 2;
-    tip.style.left = `${Math.max(half, Math.min(width - half, x(r.time)))}px`;
+    tip.style.left = `${Math.max(half, Math.min(width - half, x(time)))}px`;
   };
   const hide = () => {
     tip.hidden = true;
     cross.setAttribute("visibility", "hidden");
   };
-  if (points.length) {
-    chart.addEventListener("pointermove", (event) => {
-      const pointer = event.clientX - chart.getBoundingClientRect().left;
-      const distance = (r) => Math.abs(x(r.time) - pointer);
-      show(points.reduce((best, r, i) => (distance(r) < distance(points[best]) ? i : best), 0));
-    });
-    chart.addEventListener("pointerleave", hide);
-    chart.addEventListener("focus", () => show(selected));
-    chart.addEventListener("blur", hide);
-    chart.addEventListener("keydown", (event) => {
-      const move = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-      if (!move) return;
-      event.preventDefault();
-      show(selected + move);
-    });
-  }
+  chart.addEventListener("pointermove", (event) => {
+    const pointer = event.clientX - chart.getBoundingClientRect().left;
+    const distance = (time) => Math.abs(x(time) - pointer);
+    show(times.reduce((best, time, i) => (distance(time) < distance(times[best]) ? i : best), 0));
+  });
+  chart.addEventListener("pointerleave", hide);
+  chart.addEventListener("focus", () => show(selected));
+  chart.addEventListener("blur", hide);
+  chart.addEventListener("keydown", (event) => {
+    const move = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!move) return;
+    event.preventDefault();
+    show(selected + move);
+  });
   box.replaceChildren(chart, tip);
 }
 
-function renderLocker(locker, now) {
-  const readings = locker.readings
-    .map((r) => ({ ...r, time: Date.parse(r.time) }))
-    .filter((r) => r.time >= now - 24 * HOUR);
-  const latest = readings.at(-1);
+// Karta jednego parametru: legenda z bieżącymi wartościami i wspólny wykres.
+function renderChart(parent, title, lockers, now, { pick, makeAxis, note }) {
+  const series = lockers.map((locker) => ({
+    id: locker.id, slot: locker.slot,
+    data: locker.readings.map((r) => ({ time: r.time, value: pick(r) })),
+  }));
+  const values = series.flatMap((s) => s.data.map((r) => r.value)).filter((value) => value !== null);
+  if (!values.length) return;
+  const axis = makeAxis(values);
   const card = html("section", "card");
-  document.getElementById("lockers").append(card);
-  card.append(html("h2", "", locker.id));
-  if (locker.address) card.append(html("p", "muted", locker.address));
-  card.append(html("p", "level", latest ? label(latest.level) : "Brak odczytów"));
-  if (latest) card.append(html("p", "muted", `Indeks jakości powietrza, odczyt: ${full(latest.time)}`));
-  if (locker.error) card.append(html("p", "warning", `Ostatni odczyt nieudany: ${locker.error}`));
-  if (latest && latest.level == null) {
-    card.append(html("p", "warning", "InPost nie podaje teraz indeksu dla tego paczkomatu."));
-  }
-  if (!readings.some((r) => rank(r.level) >= 0)) return;
-
-  card.append(html("h3", "", "Ostatnie 24 godziny"));
+  card.append(html("h2", "", title));
+  const legend = html("ul", "legend");
+  lockers.forEach((locker, i) => {
+    const value = series[i].data.at(-1)?.value ?? null;
+    const item = html("li");
+    item.append(
+      html("span", `key slot-${locker.slot}`), `${locker.id} `,
+      html("b", "", value === null ? "Brak danych" : axis.describe(value)),
+    );
+    const extra = value === null ? null : note?.(locker.readings.at(-1));
+    if (extra) item.append(html("span", "muted", ` ${extra}`));
+    legend.append(item);
+  });
   const box = html("div", "chart");
-  card.append(box);
+  card.append(legend, box);
+  parent.append(card);
   let drawnWidth = 0;
   new ResizeObserver(() => {
     if (box.clientWidth === drawnWidth) return;
     drawnWidth = box.clientWidth;
-    drawChart(box, readings, now);
+    drawChart(box, series, now, axis);
   }).observe(box);
+}
 
-  const details = html("details");
+function renderLocker(parent, locker) {
+  const latest = locker.readings.at(-1);
+  const item = html("div", `locker slot-${locker.slot}`);
+  item.append(html("b", "", locker.id));
+  if (locker.address) item.append(html("div", "muted", locker.address));
+  item.append(html("div", "muted", latest ? `Pomiar: ${full(latest.measured ?? latest.time)}` : "Brak odczytów"));
+  if (locker.error) item.append(html("p", "warning", `Ostatni odczyt nieudany: ${locker.error}`));
+  parent.append(item);
+}
+
+function renderTable(parent, lockers) {
   const table = html("table");
   const head = table.createTHead().insertRow();
-  head.append(html("th", "", "Czas"), html("th", "", "Jakość powietrza"));
+  head.append(html("th", "", "Czas"), html("th", "", "Paczkomat"), html("th", "", "Indeks"));
+  for (const { name, unit } of PARAMETERS) head.append(html("th", "", `${name} [${unit}]`));
   const body = table.createTBody();
-  for (const r of [...readings].reverse()) {
-    body.insertRow().append(html("td", "", full(r.time)), html("td", "", label(r.level)));
+  const rows = lockers.flatMap((locker) => locker.readings.map((r) => ({ ...r, id: locker.id })));
+  for (const r of rows.sort((a, b) => b.time - a.time)) {
+    const row = body.insertRow();
+    row.append(html("td", "", full(r.time)), html("td", "", r.id), html("td", "", label(r.level)));
+    for (const { key } of PARAMETERS) {
+      const value = r.values?.[key];
+      row.append(html("td", "", value == null ? "–" : number(value)));
+    }
   }
-  details.append(html("summary", "", "Pokaż odczyty w tabeli"), table);
-  card.append(details);
+  const scroll = html("div", "scroll");
+  scroll.append(table);
+  const details = html("details", "card");
+  details.append(html("summary", "", "Pokaż odczyty w tabeli"), scroll);
+  parent.append(details);
+}
+
+function render(lockers, now) {
+  const content = document.getElementById("content");
+  content.replaceChildren();
+  if (!lockers.length) {
+    content.append(html("p", "card", "Wybierz co najmniej jeden paczkomat z listy."));
+    return;
+  }
+  const summary = html("div", "lockers");
+  for (const locker of lockers) renderLocker(summary, locker);
+  content.append(summary);
+  if (!lockers.some((locker) => locker.readings.length)) return;
+
+  renderChart(content, "Indeks jakości powietrza", lockers, now, {
+    pick: (r) => (rank(r.level) < 0 ? null : rank(r.level)),
+    makeAxis: () => LEVEL_AXIS,
+  });
+  for (const parameter of PARAMETERS) {
+    renderChart(content, parameter.name, lockers, now, {
+      pick: (r) => r.values?.[parameter.key] ?? null,
+      makeAxis: (values) => numberAxis(parameter, values),
+      note: (r) => {
+        const norm = r.norms?.[parameter.key];
+        return norm && `${norm.percent}% normy WHO (${withUnit(norm.limit, parameter)})`;
+      },
+    });
+  }
+  renderTable(content, lockers);
+}
+
+// Indeks w tablicy to kolor paczkomatu. Odznaczenie jednego nie zmienia kolorów pozostałych.
+function loadSlots(ids) {
+  let saved = [];
+  try {
+    saved = JSON.parse(localStorage.getItem(STORAGE_KEY)) ?? [];
+  } catch { /* brak dostępu do pamięci lub uszkodzony zapis: użyj domyślnego wyboru */ }
+  const slots = Array.from({ length: MAX_SELECTED }, (_, i) => (ids.includes(saved[i]) ? saved[i] : null));
+  return slots.some(Boolean) ? slots : slots.map((_, i) => ids[i] ?? null);
+}
+
+function setupPicker(lockers, slots, onChange) {
+  const picker = document.getElementById("picker");
+  const summary = html("summary");
+  const list = html("div", "options");
+  const inputs = lockers.map((locker) => {
+    const option = html("label");
+    const input = html("input");
+    input.type = "checkbox";
+    input.value = locker.id;
+    const text = html("span", "", locker.id);
+    if (locker.address) text.append(html("span", "muted", ` ${locker.address}`));
+    option.append(input, text);
+    list.append(option);
+    input.addEventListener("change", () => {
+      slots[slots.indexOf(input.checked ? null : locker.id)] = input.checked ? locker.id : null;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(slots));
+      } catch { /* wybór zadziała, ale nie zostanie zapamiętany */ }
+      refresh();
+      onChange();
+    });
+    return input;
+  });
+  const refresh = () => {
+    const count = slots.filter(Boolean).length;
+    summary.textContent = `Paczkomaty: wybrano ${count} z ${lockers.length}`;
+    for (const input of inputs) {
+      input.checked = slots.includes(input.value);
+      input.disabled = !input.checked && count === MAX_SELECTED;
+    }
+  };
+  if (lockers.length > MAX_SELECTED) list.append(html("p", "muted", `Możesz porównać do ${MAX_SELECTED} paczkomatów.`));
+  picker.append(summary, list);
+  picker.hidden = false;
+  document.addEventListener("click", (event) => {
+    if (!picker.contains(event.target)) picker.open = false;
+  });
+  picker.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    picker.open = false;
+    summary.focus();
+  });
+  refresh();
 }
 
 async function main() {
@@ -156,7 +320,18 @@ async function main() {
     const time = Date.parse(data.updated_at);
     updated.textContent = `Ostatnia aktualizacja: ${full(time)}`;
     if (now - time > MAX_GAP) updated.textContent += ". Dane są nieaktualne.";
-    for (const locker of data.lockers) renderLocker(locker, now);
+    const lockers = data.lockers.map((locker) => ({
+      ...locker,
+      readings: locker.readings
+        .map((r) => ({ ...r, time: Date.parse(r.time) }))
+        .filter((r) => r.time >= now - 24 * HOUR),
+    }));
+    const slots = loadSlots(lockers.map((locker) => locker.id));
+    const update = () => render(
+      slots.flatMap((id, slot) => (id ? [{ ...lockers.find((locker) => locker.id === id), slot }] : [])), now,
+    );
+    setupPicker(lockers, slots, update);
+    update();
   } catch (error) {
     updated.textContent = `Nie udało się wczytać danych (${error.message}).`;
   }

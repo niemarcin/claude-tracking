@@ -1,6 +1,8 @@
-# Jakość powietrza przy paczkomatach
+# Powietrze i pogoda przy paczkomatach
 
-Statyczna strona z indeksem jakości powietrza z paczkomatów InPost: bieżący odczyt i wykres z 24 godzin.
+Statyczna strona z danymi z czujników paczkomatów InPost: indeks jakości powietrza, PM2.5, PM10,
+temperatura, ciśnienie i wilgotność. Pokazuje bieżący odczyt i wykresy z 24 godzin.
+Paczkomaty wybrane z listy rozwijanej (do 8) są porównywane na wspólnych wykresach.
 
 ## Dodanie paczkomatu
 
@@ -29,6 +31,11 @@ python3 scripts/collect.py site/data.json
 python3 -m http.server -d site
 ```
 
-## Ograniczenia
+## Źródło danych
 
-API podaje tylko ogólny indeks. Temperatury, wilgotności, ciśnienia i stężeń PM w nim nie ma.
+- `/v1/points/<ID>`: adres i ogólny indeks jakości powietrza.
+- `/v1/points/<ID>/air-sensors`: pomiary z czujników. Adres pochodzi z integracji
+  [CyberDeer/InPost-Air](https://github.com/CyberDeer/InPost-Air). Nie znaleźliśmy jego oficjalnej
+  dokumentacji, więc może się zmienić bez zapowiedzi.
+
+Norma WHO podawana przez API może być inna dla różnych paczkomatów, więc procentów nie należy porównywać.
